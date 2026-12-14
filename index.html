@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Student Attendance &amp; Fines</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f6fa;--card:#fff;--ink:#14263d;--mute:#5b6b80;--line:#d6dee8;--pri:#1f4e8c;--pri-2:#2c64b0;--ok:#1d7a46;--late:#b7791f;--abs:#b3261e;color-scheme:light;box-sizing:border-box}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b121c;--card:#131d2b;--ink:#e8eef6;--mute:#94a6bd;--line:#25354b;--pri:#4c86d6;--pri-2:#639ae6;--ok:#4cc483;--late:#e8b04a;--abs:#f07067;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif}
+main{max-width:1060px;margin:0 auto;padding:20px 16px}
+h1{font-size:1.85rem;font-weight:800;margin:0 0 4px;letter-spacing:-0.02em}
+p.sub{color:var(--mute);margin:0 0 18px}
+nav{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap;align-items:center}
+nav button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 16px;border-radius:20px;font:inherit;cursor:pointer}
+nav button.on{background:var(--pri);color:#fff;border-color:var(--pri)}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+[hidden]{display:none!important}.err{color:var(--abs);font-weight:600;margin:8px 0 0}#who{margin-left:auto;color:var(--mute);align-self:center}
+input,select{font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.btn{font:inherit;font-weight:600;padding:10px 16px;border:0;border-radius:8px;background:var(--pri);color:#fff;cursor:pointer}
+.btn:hover{background:var(--pri-2)}
+.btn.sec{background:transparent;color:var(--pri);border:1px solid var(--pri)}
+.wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mute);font-weight:600;font-size:.9rem}
+.st button{font:inherit;font-size:.85rem;padding:4px 10px;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:4px;cursor:pointer}
+.st .P.on{background:var(--ok);color:#fff}.st .L.on{background:var(--late);color:#fff}.st .A.on{background:var(--abs);color:#fff}
+.ed{color:var(--pri)}.x{background:none;border:0;color:var(--abs);cursor:pointer;font:inherit}
+.tot{margin-top:12px;font-weight:600}
+.badge{font-size:.78rem;padding:2px 8px;border-radius:12px;background:var(--card);border:1px solid var(--line);color:var(--mute)}
+.auth-wrap{display:flex;justify-content:center;align-items:center;padding:18px 4px}
+.auth-card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px 24px;box-shadow:0 12px 30px rgba(0,0,0,.18)}
+.auth-title{margin:0 0 6px;font-size:1.5rem;font-weight:800;letter-spacing:-0.015em}
+.auth-desc{margin:0 0 20px;color:var(--mute);font-size:.95rem}
+.field{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
+.field label{font-size:.9rem;font-weight:600;color:var(--ink)}
+.field input,.field select{width:100%}
+.auth-submit{width:100%;margin-top:6px;padding:11px 16px}
+</style>
+</head>
+<body>
+<main>
+<h1>Student attendance</h1>
+<p class="sub">Fines (without valid reason): Late = <b>5,000 RWF</b>, Absent = <b>10,000 RWF</b>, Valid reason = <b>0 RWF (removed)</b>. Average = (Present + Late) / Total Days (unaffected by fine payments). <span class="badge" id="dbBadge">Checking database...</span></p>
+<nav>
+  <button data-v="mark" class="on">Take attendance</button>
+  <button data-v="report">Report &amp; fines</button>
+  <button data-v="students" class="adm">Students</button>
+  <button data-v="users" class="adm">Users</button>
+  <button id="dbExp" class="btn sec" style="padding:6px 12px;border-radius:20px">Backup JSON</button>
+  <label class="btn sec" style="padding:6px 12px;border-radius:20px;cursor:pointer">Restore JSON<input type="file" id="dbImp" accept=".json" hidden></label>
+  <span id="who"></span>
+  <button id="out">Log out</button>
+</nav>
+<section id="view"></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const FINE_LATE = 5000;
+const FINE_ABSENT = 10000;
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const LOCAL_KEY = "attendance-db-v3";
+const IDB_NAME = "StudentAttendanceDB";
+const IDB_STORE = "appState";
+
+let useServer = false;
+let d = {
+  students: [],
+  rec: {},
+  paid: {},
+  ex: {},
+  note: {},
+  users: [{id: "u1", u: "admin", p: "admin123", role: "admin", name: "Administrator"}]
+};
+let editing = null, view = "mark", day = new Date().toISOString().slice(0, 10), me = null;
+let idleTimer = null, idleNotice = "";
+
+const V = document.getElementById("view");
+const badge = document.getElementById("dbBadge");
+const rwf = n => n.toLocaleString() + " RWF";
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const hasReason = (dt, id) => Boolean(d.ex[dt + id] || (d.note[dt + id] && d.note[dt + id].trim().length > 0));
+
+const getFine = (dt, id) => {
+  const k = (d.rec[dt] || {})[id];
+  if (hasReason(dt, id)) return 0;
+  if (k === "L") return FINE_LATE;
+  if (k === "A") return FINE_ABSENT;
+  return 0;
+};
+const SN = {P: "Present", L: "Late", A: "Absent"};
+
+function performLogout(reasonMsg = "") {
+  me = null;
+  idleNotice = reasonMsg;
+  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+  try { sessionStorage.removeItem("att-user-obj"); } catch (e) {}
+  render();
+}
+
+function resetIdleTimer() {
+  if (idleTimer) clearTimeout(idleTimer);
+  if (!me) return;
+  idleTimer = setTimeout(() => {
+    performLogout("You were logged out automatically after 5 minutes of inactivity.");
+  }, IDLE_TIMEOUT_MS);
+}
+
+["mousemove", "keydown", "click", "scroll", "touchstart"].forEach(evt => {
+  window.addEventListener(evt, () => { if (me) resetIdleTimer(); }, {passive: true});
+});
+
+function openIDB() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject("No IndexedDB");
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveLocal() {
+  try { localStorage.setItem(LOCAL_KEY, JSON.stringify(d)); } catch (e) {}
+  try {
+    const db = await openIDB();
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).put(d, LOCAL_KEY);
+  } catch (e) {}
+}
+
+async function loadLocal() {
+  try {
+    const db = await openIDB();
+    const val = await new Promise((res, rej) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const r = tx.objectStore(IDB_STORE).get(LOCAL_KEY);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    if (val) { d = Object.assign(d, val); return; }
+  } catch (e) {}
+  try {
+    const s = localStorage.getItem(LOCAL_KEY) || localStorage.getItem("attendance-db-v2") || localStorage.getItem("attendance-v1");
+    if (s) d = Object.assign(d, JSON.parse(s));
+  } catch (e) {}
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: {"Content-Type": "application/json"},
+    ...opts
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+
+async function initStorage() {
+  if (location.protocol.startsWith("http")) {
+    try {
+      const state = await api("/api/state");
+      useServer = true;
+      d = state;
+      //badge.textContent = "Shared SQLite Database Active";
+      await saveLocal();
+      return;
+    } catch (e) {}
+  
+  }
+  useServer = false;
+  await loadLocal();
+  badge.textContent = "Browser Database Active (Offline Ready)";
+}
+
+async function syncState() {
+  if (useServer) {
+    d = await api("/api/state");
+  }
+  await saveLocal();
+}
+
+async function syncAttendanceRow(dt, sid) {
+  await saveLocal();
+  if (!useServer) return;
+  const k = dt + sid;
+  await api("/api/attendance", {
+    method: "POST",
+    body: JSON.stringify({
+      date: dt,
+      student_id: sid,
+      status: (d.rec[dt] || {})[sid] || "",
+      has_reason: Boolean(d.ex[k]),
+      reason_comment: d.note[k] || "",
+      is_paid: Boolean(d.paid[k])
+    })
+  });
+}
+
+function stats(s) {
+  let P = 0, L = 0, A = 0, R = 0, due = 0, tot = 0;
+  const fines = [];
+  for (const dt in d.rec) {
+    const k = d.rec[dt][s.id];
+    if (k === "P") P++;
+    if (k === "L") L++;
+    if (k === "A") A++;
+    if ((k === "L" || k === "A") && hasReason(dt, s.id)) R++;
+    const amt = getFine(dt, s.id);
+    if (amt > 0) {
+      tot += amt;
+      fines.push({dt, amt});
+      if (!d.paid[dt + s.id]) due += amt;
+    }
+  }
+  const t = P + L + A;
+  return {P, L, A, R, tot, due, fines, avg: t ? Math.round((P + L) / t * 100) : 0};
+}
+
+function bindRowActions() {
+  V.querySelectorAll("[data-ed]").forEach(b => b.onclick = () => { editing = b.dataset.ed; view = "students"; render(); scrollTo(0, 0); });
+  V.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    if (b.dataset.c) {
+      if (useServer) {
+        await api("/api/students/" + encodeURIComponent(b.dataset.del), {method: "DELETE"});
+      } else {
+        d.students = d.students.filter(s => s.id !== b.dataset.del);
+      }
+      if (editing === b.dataset.del) editing = null;
+      await syncState();
+      render();
+    } else {
+      b.dataset.c = 1; b.textContent = "Confirm delete";
+    }
+  });
+}
+
+function render() {
+  if (!me) {
+    try { const saved = sessionStorage.getItem("att-user-obj"); if (saved) me = JSON.parse(saved); } catch (e) {}
+  }
+  document.querySelector("nav").hidden = !me;
+  if (!me) {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    V.style.background = "transparent";
+    V.style.border = "0";
+    V.style.padding = "0";
+    V.innerHTML = `
+      <div class="auth-wrap">
+        <div class="auth-card">
+          <h2 class="auth-title">Sign in</h2>
+          <p class="auth-desc">Select your role and enter your credentials.</p>
+          <div class="field">
+            <label for="lrole">Role</label>
+            <select id="lrole">
+              <option value="admin">Admin</option>
+              <option value="teacher">Teacher</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="lu">Username</label>
+            <input id="lu" placeholder="Enter username" autocomplete="username">
+          </div>
+          <div class="field">
+            <label for="lp">Password</label>
+            <input id="lp" type="password" placeholder="Enter password" autocomplete="current-password">
+          </div>
+          <button class="btn auth-submit" id="li">Sign in</button>
+          <p id="le" class="err">${esc(idleNotice)}</p>
+        </div>
+      </div>
+    `;
+    idleNotice = "";
+    const go = async () => {
+      try {
+        const selRole = lrole.value;
+        if (useServer) {
+          me = await api("/api/login", {method: "POST", body: JSON.stringify({u: lu.value, p: lp.value, role: selRole})});
+          await syncState();
+        } else {
+          const x = d.users.find(x => x.u === lu.value.trim() && x.p === lp.value && x.role === selRole);
+          if (!x) throw new Error("Invalid role, username, or password.");
+          me = x;
+        }
+        sessionStorage.setItem("att-user-obj", JSON.stringify(me));
+        view = "mark";
+        resetIdleTimer();
+        render();
+      } catch (err) {
+        le.textContent = err.message;
+      }
+    };
+    li.onclick = go;
+    lu.onkeydown = ev => { if (ev.key === "Enter") go(); };
+    lp.onkeydown = ev => { if (ev.key === "Enter") go(); };
+    return;
+  }
+
+  resetIdleTimer();
+  V.style.background = "";
+  V.style.border = "";
+  V.style.padding = "";
+
+  const adm = me.role === "admin";
+  document.querySelectorAll(".adm").forEach(b => b.hidden = !adm);
+  if (!adm && (view === "students" || view === "users")) view = "mark";
+  who.textContent = me.u + " (" + (adm ? "Admin" : "Teacher") + ")";
+  document.querySelectorAll("nav button[data-v]").forEach(b => b.classList.toggle("on", b.dataset.v === view));
+
+  if (view === "students") {
+    const e = d.students.find(s => s.id === editing) || {};
+    V.innerHTML = `<div class="row">
+      <input id="sid" placeholder="Student ID" value="${esc(e.sid || "")}">
+      <input id="nm" placeholder="Full name" value="${esc(e.name || "")}">
+      <input id="biz" placeholder="Business name" value="${esc(e.biz || "")}">
+      <input id="cl" placeholder="Class" value="${esc(e.cls || "")}">
+      <input id="ph" type="tel" placeholder="Phone number" value="${esc(e.phone || "")}">
+      <button class="btn" id="add">${editing ? "Save changes" : "Add student"}</button>
+      ${editing ? '<button class="x ed" id="cancel">Cancel</button>' : ""}
+    </div>
+    <div class="wrap"><table><tr><th>ID</th><th>Name</th><th>Business</th><th>Class</th><th>Phone</th><th></th></tr>${d.students.map(s => `<tr><td>${esc(s.sid || "")}</td><td>${esc(s.name)}</td><td>${esc(s.biz || "—")}</td><td>${esc(s.cls)}</td><td>${esc(s.phone || "")}</td><td><button class="x ed" data-ed="${s.id}">Edit</button> <button class="x" data-del="${s.id}">Delete</button></td></tr>`).join("") || '<tr><td colspan="6">Add your first student above.</td></tr>'}</table></div>`;
+    document.getElementById("add").onclick = async () => {
+      const n = nm.value.trim(); if (!n) { nm.focus(); return; }
+      const payload = {
+        id: editing || ("s" + Date.now()),
+        sid: sid.value.trim(),
+        name: n,
+        biz: biz.value.trim(),
+        cls: cl.value.trim(),
+        phone: ph.value.trim()
+      };
+      if (useServer) {
+        await api("/api/students", {method: "POST", body: JSON.stringify(payload)});
+      } else if (editing) {
+        Object.assign(d.students.find(s => s.id === editing), payload);
+      } else {
+        d.students.push(payload);
+      }
+      editing = null;
+      await syncState();
+      render();
+    };
+    if (editing) document.getElementById("cancel").onclick = () => { editing = null; render(); };
+    bindRowActions();
+  } else if (view === "users") {
+    V.innerHTML = `<div class="row"><input id="uu" placeholder="Username"><input id="up" type="password" placeholder="Password"><select id="ur"><option value="teacher">Teacher</option><option value="admin">Admin</option></select><button class="btn" id="ua">Add user</button></div><p id="ue" class="err"></p>
+    <div class="wrap"><table><tr><th>Username</th><th>Role</th><th>New password</th><th></th></tr>${d.users.map(x => `<tr><td>${esc(x.u)}</td><td>${x.role === "admin" ? "Admin" : "Teacher"}</td><td><input data-pw="${x.id}" type="password" placeholder="Type to change"></td><td>${x.id === me.id ? "Active" : `<button class="x" data-ud="${x.id}">Delete</button>`}</td></tr>`).join("")}</table></div>`;
+    ua.onclick = async () => {
+      const u = uu.value.trim();
+      if (!u || !up.value) { ue.textContent = "Enter both username and password."; return; }
+      try {
+        if (useServer) {
+          await api("/api/users", {method: "POST", body: JSON.stringify({id: "u" + Date.now(), name: u, u, p: up.value, role: ur.value})});
+        } else {
+          if (d.users.some(x => x.u === u)) throw new Error("That username is already in use.");
+          d.users.push({id: "u" + Date.now(), name: u, u, p: up.value, role: ur.value});
+        }
+        await syncState();
+        render();
+      } catch (err) {
+        ue.textContent = err.message;
+      }
+    };
+    V.querySelectorAll("[data-pw]").forEach(i => i.onchange = async () => {
+      if (i.value) {
+        if (useServer) {
+          await api("/api/users/" + encodeURIComponent(i.dataset.pw) + "/password", {method: "PATCH", body: JSON.stringify({p: i.value})});
+        } else {
+          d.users.find(x => x.id === i.dataset.pw).p = i.value;
+          await saveLocal();
+        }
+        i.value = ""; i.placeholder = "Password changed";
+      }
+    });
+    V.querySelectorAll("[data-ud]").forEach(b => b.onclick = async () => {
+      if (b.dataset.c) {
+        if (useServer) {
+          await api("/api/users/" + encodeURIComponent(b.dataset.ud), {method: "DELETE"});
+        } else {
+          d.users = d.users.filter(x => x.id !== b.dataset.ud);
+        }
+        await syncState();
+        render();
+      } else {
+        b.dataset.c = 1; b.textContent = "Confirm delete";
+      }
+    });
+  } else if (view === "mark") {
+    const r = d.rec[day] || {};
+    V.innerHTML = `<div class="row"><label>Date <input type="date" id="dt" value="${day}"></label></div>
+    <div class="wrap"><table><tr><th>Name &amp; Business</th><th>Status</th><th>Valid reason (removes fine)</th><th>Fine</th></tr>${d.students.map(s => {
+      const k = day + s.id;
+      const st = r[s.id];
+      const fine = getFine(day, s.id);
+      const reasonActive = hasReason(day, s.id);
+      return `<tr>
+        <td>${esc(s.name)}<br><small>${esc(s.biz || "No business")} · ${esc(s.cls || "")}</small></td>
+        <td class="st">${["P","L","A"].map(x => `<button class="${x}${st === x ? " on" : ""}" data-s="${s.id}" data-k="${x}">${SN[x]}</button> `).join("")}</td>
+        <td>${(st === "L" || st === "A") ? `<label><input type="checkbox" data-sid="${s.id}" data-ex="${k}" ${reasonActive ? "checked" : ""}> Has valid reason (remove fine)</label><br><input data-sid="${s.id}" data-n="${k}" value="${esc(d.note[k] || "")}" placeholder="Reason / note">` : "—"}</td>
+        <td><b>${fine ? rwf(fine) : "0 RWF"}</b></td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="4">No students yet. Add them in Students.</td></tr>'}</table></div>
+    <p class="tot">Fines today: ${rwf(d.students.reduce((sum, s) => sum + getFine(day, s.id), 0))}</p>`;
+    dt.onchange = () => { day = dt.value; render(); };
+    V.querySelectorAll("[data-k]").forEach(b => b.onclick = async () => {
+      const sid = b.dataset.s;
+      (d.rec[day] = d.rec[day] || {})[sid] = b.dataset.k;
+      await syncAttendanceRow(day, sid);
+      render();
+    });
+    V.querySelectorAll("[data-ex]").forEach(c => c.onchange = async () => {
+      d.ex[c.dataset.ex] = c.checked;
+      await syncAttendanceRow(day, c.dataset.sid);
+      render();
+    });
+    V.querySelectorAll("[data-n]").forEach(i => i.onchange = async () => {
+      d.note[i.dataset.n] = i.value;
+      if (i.value.trim().length > 0) d.ex[i.dataset.n] = true;
+      await syncAttendanceRow(day, i.dataset.sid);
+      render();
+    });
+  } else {
+    let all = 0, owed = 0;
+    const rows = d.students.map(s => {
+      const t = stats(s); all += t.tot; owed += t.due;
+      return `<tr>
+        <td>${esc(s.name)}<br><small>${esc(s.biz || "—")} · ${esc(s.sid || "")} ${esc(s.phone || "")}</small></td>
+        <td>${t.P}</td>
+        <td>${t.L}</td>
+        <td>${t.A} (${t.R} excused)</td>
+        <td><b>${t.avg}%</b></td>
+        <td>${rwf(t.tot)}</td>
+        <td>${rwf(t.due)}</td>
+        <td>${t.fines.map(x => `<label><input type="checkbox" data-dt="${x.dt}" data-sid="${s.id}" data-p="${x.dt + s.id}" ${d.paid[x.dt + s.id] ? "checked" : ""}> ${x.dt} (${SN[d.rec[x.dt][s.id]]} - ${rwf(x.amt)})</label>`).join("<br>") || "—"}</td>
+        <td>${adm ? `<button class="x ed" data-ed="${s.id}">Edit</button> <button class="x" data-del="${s.id}">Delete</button>` : "—"}</td>
+      </tr>`;
+    });
+    V.innerHTML = `<div class="row"><button class="btn" id="xl">Export to Excel</button><span id="msg"></span></div><div class="wrap"><table><tr><th>Name &amp; Business</th><th>Present</th><th>Late</th><th>Absent</th><th>Average</th><th>Total fines</th><th>Unpaid</th><th>Paid</th><th>Actions</th></tr>${rows.join("") || '<tr><td colspan="9">No data yet.</td></tr>'}</table></div>
+    <p class="tot">All fines: ${rwf(all)} · Still unpaid: ${rwf(owed)}</p>`;
+    V.querySelectorAll("[data-p]").forEach(c => c.onchange = async () => {
+      d.paid[c.dataset.p] = c.checked;
+      await syncAttendanceRow(c.dataset.dt, c.dataset.sid);
+      render();
+    });
+    xl.onclick = exportXlsx;
+    bindRowActions();
+  }
+}
+
+function exportXlsx() {
+  const sum = d.students.map(s => {
+    const t = stats(s);
+    return {
+      "Student ID": s.sid || "",
+      Name: s.name,
+      "Business Name": s.biz || "",
+      Class: s.cls || "",
+      Phone: s.phone || "",
+      Present: t.P,
+      Late: t.L,
+      Absent: t.A,
+      "Excused (0 RWF Fine)": t.R,
+      "Average %": t.avg,
+      "Total fines (RWF)": t.tot,
+      "Unpaid (RWF)": t.due
+    };
+  });
+  const log = [];
+  Object.keys(d.rec).sort().forEach(dt => d.students.forEach(s => {
+    const k = d.rec[dt][s.id];
+    if (!k) return;
+    const fine = getFine(dt, s.id);
+    log.push({
+      Date: dt,
+      Name: s.name,
+      "Business Name": s.biz || "",
+      Class: s.cls || "",
+      Status: SN[k],
+      "Has Valid Reason": (k === "L" || k === "A") ? (hasReason(dt, s.id) ? "Yes (Fine Removed)" : "No") : "",
+      Comment: d.note[dt + s.id] || "",
+      "Fine (RWF)": fine,
+      Paid: fine > 0 ? (d.paid[dt + s.id] ? "Yes" : "No") : ""
+    });
+  }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sum), "Summary");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(log), "Daily records");
+  const data = XLSX.write(wb, {bookType: "xlsx", type: "array"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([data], {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+  a.download = "attendance-report-" + day + ".xlsx";
+  a.click();
+}
+
+document.getElementById("dbExp").onclick = () => {
+  const blob = new Blob([JSON.stringify(d, null, 2)], {type: "application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "attendance-db-backup-" + day + ".json";
+  a.click();
+};
+
+document.getElementById("dbImp").onchange = async (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  try {
+    const imported = JSON.parse(await file.text());
+    d = Object.assign(d, imported);
+    await saveLocal();
+    alert("Database backup restored!");
+    render();
+  } catch (e) {
+    alert("Invalid backup file.");
+  }
+};
+
+document.querySelectorAll("nav button[data-v]").forEach(b => b.onclick = () => { view = b.dataset.v; render(); });
+out.onclick = () => { performLogout(""); };
+
+(async () => {
+  await initStorage();
+  render();
+})();
+</script>
+</body>
+</html>
